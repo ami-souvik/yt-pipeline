@@ -1,0 +1,103 @@
+name: Daily Indian Persona Video Pipeline
+
+on:
+  schedule:
+    # Runs daily at 01:30 UTC (07:00 IST)
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+    inputs:
+      persona:
+        description: "Optional persona slug (leave empty for next pending)"
+        required: false
+        type: string
+      mock:
+        description: "Run $0 mock mode instead of paid APIs"
+        required: false
+        default: false
+        type: boolean
+      skip_upload:
+        description: "Skip YouTube upload and only archive artifacts"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  produce-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 via uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: renderer/package-lock.json
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: uv sync --extra youtube
+
+      - name: Install Remotion renderer dependencies
+        working-directory: renderer
+        run: npm ci
+
+      - name: Restore SQLite topic queue cache
+        uses: actions/cache@v4
+        with:
+          path: episodes/queue.db
+          key: yt-pipeline-queue-${{ github.run_id }}
+          restore-keys: |
+            yt-pipeline-queue-
+
+      - name: Generate static audio assets
+        run: uv run python scripts/generate_assets.py
+
+      - name: Run daily storytelling pipeline
+        env:
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          TTS_PROVIDER: ${{ vars.TTS_PROVIDER || 'edge' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          FAL_KEY: ${{ secrets.FAL_KEY }}
+          FAL_MODEL: ${{ vars.FAL_MODEL || 'fal-ai/flux/schnell' }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_PRIVACY_STATUS: ${{ vars.YOUTUBE_PRIVACY_STATUS || 'unlisted' }}
+        run: |
+          ARGS="--max-scenes 45"
+          if [ -n "${{ github.event.inputs.persona }}" ]; then
+            ARGS="$ARGS --persona ${{ github.event.inputs.persona }}"
+          fi
+          if [ "${{ github.event.inputs.mock }}" = "true" ]; then
+            ARGS="$ARGS --mock"
+          fi
+          if [ "${{ github.event.inputs.skip_upload }}" = "true" ]; then
+            ARGS="$ARGS --skip-upload"
+          fi
+          uv run python -m pipeline.run_daily $ARGS
+
+      - name: Upload rendered artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: episode-output-${{ github.run_number }}
+          path: |
+            episodes/*/final.mp4
+            episodes/*/thumbnail.png
+            episodes/*/storyboard.json
+            episodes/*/state.json
+          retention-days: 14

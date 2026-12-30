@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Remotion
+node_modules/
+renderer/out/
+renderer/build/
+renderer/.remotion/
+
+# Environment & secrets
+.env
+client_secret*.json
+token*.json
+
+# Generated episode outputs (keep directory placeholder)
+episodes/*
+!episodes/.gitkeep
+
+# OS
+.DS_Store
